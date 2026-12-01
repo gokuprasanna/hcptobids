@@ -220,6 +220,11 @@ How to read the numbers:
   right; much more means your landmarks are off.
 - The face is missing from the scalp because HCP defaces its MRIs. That's expected.
 
+These checks can't tell you whether your landmarks are where HCP's were. If you have the MEG anatomy package,
+`compare_fiducials.py` can: it prints how far each of your landmarks is from where HCP's head model says it
+should be. See [MANUAL_COREGISTRATION.md, step 6](MANUAL_COREGISTRATION.md#step-6-optional-compare-your-landmarks-with-the-head-model).
+Without the head model, the transform is made and checked the same way, but its accuracy can't be measured.
+
 With a display, you can also look at the alignment interactively:
 
 ```python

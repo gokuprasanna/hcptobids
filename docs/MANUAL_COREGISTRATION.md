@@ -137,7 +137,7 @@ them. Then repeat steps 3 and 4.
 
 Passing these checks doesn't prove the transform is accurate. They catch a head that is placed badly wrong, but
 a transform that is off by a centimetre or two can still pass. Step 5 is a closer visual check, and step 6
-measures the error if the subject also has a head-model transform.
+measures the error of each landmark if you have HCP's MEG anatomy package.
 
 Report the method in any publication (see [How accurate is it?](#how-accurate-is-it)).
 
@@ -169,46 +169,39 @@ Warnings:
   method.
 - **Leave the scaling options alone.** They turn the subject's MRI into a scaled template brain.
 
-## Step 6 (optional). Compare with the head-model transform
+## Step 6 (optional). Compare your landmarks with the head model
 
-This needs HCP's MEG anatomy package, which the pipeline doesn't otherwise use. Make a head-model transform
-for comparison, keep it under a `desc-headmodel` name, and restore yours:
+> **This check needs the subject's HCP head model** (`<id>_MEG_anatomy_headmodel.mat`, from HCP's MEG anatomy
+> package, in `$HCP_DIR/MEG-anatomy/<id>/MEG/anatomy/`). The coregistration itself doesn't: steps 1–5 work
+> without it. For a subject without a head model, skip this step; its landmarks can only be checked with
+> steps 4 and 5.
+
+The check measures how far your landmarks are from where HCP's were. HCP removed its landmark positions from
+the public data, so the only remaining record of them is in its processed MEG anatomy files. Fitting HCP's head
+model locates the MEG head frame in the MRI without any landmarks, so it shows where HCP's landmarks must have
+been: the nasion on the frame's forward axis, and the ear points level with each other in the frame's
+horizontal plane, symmetric about its origin.
 
 ```bash
-cd $BIDS_ROOT/derivatives/mne/sub-100307/meg
-cp sub-100307_trans.fif sub-100307_desc-manual_trans.fif && cp sub-100307_trans.json sub-100307_desc-manual_trans.json
-cd -
-python scripts/create_transforms.py $BIDS_ROOT --method headmodel --anatomy-root $HCP_DIR/MEG-anatomy --subjects 100307
-cd $BIDS_ROOT/derivatives/mne/sub-100307/meg
-mv sub-100307_trans.fif sub-100307_desc-headmodel_trans.fif && mv sub-100307_trans.json sub-100307_desc-headmodel_trans.json
-mv sub-100307_desc-manual_trans.fif sub-100307_trans.fif && mv sub-100307_desc-manual_trans.json sub-100307_trans.json
-cd -
+python scripts/compare_fiducials.py $BIDS_ROOT --anatomy-root $HCP_DIR/MEG-anatomy --subjects 100307
 ```
 
-Skip this if the subject already has a `desc-headmodel` transform. Then measure how far apart the two put the
-cortex, in Python started from the same terminal:
+It reads your saved landmarks and prints:
 
-```python
-import os, numpy as np, mne
-from mne.transforms import apply_trans
+- the cortex error of your transform, compared with the head-model one;
+- for each landmark, how far yours is from the suggested position, split into **forward**, **left** and **up**
+  in mm, and the suggested position in MRI coordinates. These are the numbers the **X/Y/Z** boxes in the
+  coregistration window show, so you can type them in or use them as a guide;
+- a self-check, which should be about 0 mm.
 
-bids_root = os.environ["BIDS_ROOT"]
-sd = f"{bids_root}/derivatives/freesurfer"
-meg = f"{bids_root}/derivatives/mne/sub-100307/meg"
-manual = mne.read_trans(f"{meg}/sub-100307_trans.fif")["trans"]
-reference = mne.read_trans(f"{meg}/sub-100307_desc-headmodel_trans.fif")["trans"]
+A positive **up** means your point is too high; negative means too low. For the nasion, only **left** and
+**up** matter: moving it forward or back along the axis doesn't change the transform.
 
-src = mne.read_source_spaces(f"{sd}/sub-100307/bem/sub-100307-ico-4-src.fif", verbose="error")
-cortex = np.vstack([s["rr"][s["vertno"]] for s in src])          # MRI coordinates, m
-moved = apply_trans(manual @ np.linalg.inv(reference), cortex)  # where your trans puts the same points
-err = np.linalg.norm(moved - cortex, axis=1) * 1000
-print(f"cortex difference: median {np.median(err):.1f} mm, max {err.max():.1f} mm")
-```
+The head-model fit has an error of its own, about a millimetre or two, so don't chase differences that small.
+Nothing in the dataset changes. With `--save`, the suggested landmarks are also written to
+`bem/sub-100307-fiducials-headmodel.fif`; your own `sub-100307-fiducials.fif` is left alone.
 
-This only measures the difference. The head-model transform isn't used by your manual transform.
-
-To use the head-model transform instead, copy the `desc-headmodel` files over `sub-100307_trans.fif` and
-`sub-100307_trans.json`.
+If you adjust your landmarks, save them again (step 2) and repeat steps 3 and 4.
 
 ---
 

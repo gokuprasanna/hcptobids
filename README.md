@@ -12,6 +12,7 @@ subject's own MRI, a FreeSurfer anatomy, head model, source space and MEG → MR
 | `scripts/make_head_model.py` | Watershed BEM, single-layer BEM + solution, ico-4 source space, fsaverage link |
 | `scripts/create_transforms.py` | MEG head → MRI `trans.fif`, from landmarks placed by hand on the MRI |
 | `scripts/check_coregistration.py` | Numeric checks and pictures of the MEG ↔ MRI alignment |
+| `scripts/compare_fiducials.py` | Optional: how far hand-placed landmarks are from the positions HCP's head model implies (needs the head model file) |
 | `scripts/common.py` | Shared constants (coordinate frames) and helpers |
 | `eelbrain/pipeline.py` | Minimal eelbrain pipeline, to open the dataset in eelbrain's GUI |
 
@@ -127,8 +128,17 @@ What to expect:
 - **no sensors inside the scalp**, with the nearest sensors a few centimetres away;
 - `derivatives/mne/sub-<id>/meg/*_coreg.png`: head upright and centred in the helmet, sensors all around it.
 
-With `--anatomy-root $HCP_DIR/MEG-anatomy`, it also compares the result with HCP's head model, if the subject
-has one: an independent check of the landmarks.
+**Optional: how far off are the landmarks?** This needs the subject's HCP head model
+(`MEG-anatomy/<id>/MEG/anatomy/<id>_MEG_anatomy_headmodel.mat`, from the MEG anatomy package). Steps 1–5 don't:
+without it, the transform is made and checked the same way, but its accuracy can't be measured.
+
+```bash
+python scripts/compare_fiducials.py $BIDS_ROOT --anatomy-root $HCP_DIR/MEG-anatomy --subjects 100307
+```
+
+It prints how far each landmark is from where HCP's head model says it should be (forward, left, up, in mm),
+and the resulting cortex error. `check_coregistration.py --anatomy-root $HCP_DIR/MEG-anatomy` adds a
+head-model line to the alignment check as well.
 
 ## Using the result in MNE
 

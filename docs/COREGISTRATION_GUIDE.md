@@ -183,6 +183,11 @@ nasion, y toward the left ear). Marking those three points on the MRI therefore 
   refine the result. The ear points were the main error, about 1 cm lower than HCP's; see
   [MANUAL_COREGISTRATION.md](MANUAL_COREGISTRATION.md#how-accurate-is-it). Treat results as approximate and
   say so in any publication.
+- `compare_fiducials.py` measures how far each hand-placed landmark is from where the head-model fit implies
+  HCP's was: the nasion on the frame's +x axis, the ear points in its xy plane, symmetric about the origin
+  (each snapped to the scalp along that direction; the distance along it doesn't affect the transform). It
+  needs the subject's `headmodel.mat`, the only remaining record of HCP's landmarks. The transform doesn't: a
+  subject without a head model is coregistered the same way, but its accuracy can't be measured.
 
 ### `--method headmodel`
 
