@@ -7,23 +7,25 @@ For each task run in the BIDS dataset:
    run's dev_head_t and the subject's trans file, and their distance to the
    FreeSurfer scalp surface is measured. All sensors should lie outside the
    scalp, the nearest ones roughly 1-3 cm away. This tests the whole chain.
-2. HCP's head model vs ours (once per subject). HCP's single-shell head
-   model, a brain envelope, is put in MRI space through the same transforms
-   and compared with our watershed brain surface. Their centres should agree
-   within ~1-2 mm, and the surfaces within a few mm. This tests the MRI side
-   (but not for --method headmodel, which was fitted on exactly this).
-   Skipped if the subject has no head model file under ``anatomy_root``.
+2. Optional, only with ``--anatomy-root``: HCP's head model vs ours (once
+   per subject). HCP's single-shell head model, a brain envelope, is put in
+   MRI space through the same transforms and compared with our watershed
+   brain surface. Their centres should agree within ~1-2 mm, and the
+   surfaces within a few mm. This is an independent check of a manual
+   transform (but not for --method headmodel, which was fitted on exactly
+   this). Skipped if the subject has no head model file.
 3. A picture (front, side, top) of helmet, sensors, scalp and brain,
    saved next to the trans file as ``<run>_coreg.png``.
 
 Usage:
-    python scripts/check_coregistration.py <anatomy_root> <bids_root>
+    python scripts/check_coregistration.py <bids_root> [--anatomy-root <MEG-anatomy root>]
         [--subjects-dir <SUBJECTS_DIR>] [--subjects ID ...]
 """
 
 import argparse
 import json
 from pathlib import Path
+from typing import Optional
 
 import mne
 import numpy as np
@@ -83,7 +85,8 @@ def save_alignment_figure(info: mne.Info, trans: mne.transforms.Transform,
     print(f"  Saved {fname}")
 
 
-def check_subject(subject_id: str, anatomy_root: Path, bids_root: Path, subjects_dir: Path):
+def check_subject(subject_id: str, anatomy_root: Optional[Path], bids_root: Path,
+                  subjects_dir: Path):
     """Print alignment checks and save figures for one subject."""
     fs_subject = f"sub-{subject_id}"
     trans_fname = trans_path(bids_root, subject_id)
@@ -102,9 +105,12 @@ def check_subject(subject_id: str, anatomy_root: Path, bids_root: Path, subjects
 
     print(f" Transform method: {method}")
     try:
+        if anatomy_root is None:
+            raise FileNotFoundError
         hcp_brain_bti = read_hcp_headmodel_bti(anatomy_root, subject_id)
     except FileNotFoundError:
-        print(" HCP head model not found: skipping the head model comparison")
+        if anatomy_root is not None:
+            print(" HCP head model not found: skipping the head model comparison")
     else:
         hcp_brain_mri = apply_trans(trans, apply_trans(BTI_HEAD_TO_HEAD, hcp_brain_bti))
         shift = (hcp_brain_mri.mean(axis=0) - brain.mean(axis=0)) * 1e3
@@ -133,9 +139,10 @@ def check_subject(subject_id: str, anatomy_root: Path, bids_root: Path, subjects
 
 def main():
     parser = argparse.ArgumentParser(description="Check MEG <-> MRI alignment of HCP subjects")
-    parser.add_argument("anatomy_root", type=Path,
-                        help="HCP MEG anatomy root containing <id>/MEG/anatomy/")
     parser.add_argument("bids_root", type=Path, help="BIDS root directory")
+    parser.add_argument("--anatomy-root", type=Path, default=None,
+                        help="HCP MEG anatomy root containing <id>/MEG/anatomy/; if given, also "
+                             "compare with HCP's head model")
     parser.add_argument("--subjects-dir", type=Path, default=None,
                         help="FreeSurfer SUBJECTS_DIR (default: <bids_root>/derivatives/freesurfer)")
     parser.add_argument("--subjects", nargs="+",

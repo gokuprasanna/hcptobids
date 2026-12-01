@@ -1,11 +1,11 @@
 # Manual coregistration with fiducials
 
 This guide shows how to make the MEG → MRI transform (`trans.fif`) by hand, without any of HCP's processed
-files, not even the head model. You open the subject in eelbrain's pipeline GUI, mark three landmarks on the
-MRI in its coregistration window (MNE-Python's `mne coreg`), and the pipeline builds the transform from them.
+files. You open the subject in eelbrain's pipeline GUI, mark three landmarks on the MRI in its coregistration
+window (MNE-Python's `mne coreg`), and the pipeline builds the transform from them.
 
-Use it for subjects that have no HCP head model, or to compare a hand-made transform with the head-model one.
-It is less accurate than the head-model method: see [How accurate is it?](#how-accurate-is-it) below.
+This is the pipeline's default method (step 4 of the [README workflow](../README.md#workflow)). Its accuracy
+depends on how well you place the landmarks: see [How accurate is it?](#how-accurate-is-it) below.
 
 ## Why only three points?
 
@@ -32,7 +32,7 @@ during the MEG session.
   `hcptobids` scripts.
 - A display for the GUI: a desktop session, or a remote desktop. Over SSH with X forwarding it works but can be
   slow.
-- `$BIDS_ROOT` and `$HCP_DIR` set as in the README, and the `hcptobids` folder as your working folder.
+- `$BIDS_ROOT` set as in the README, and the `hcptobids` folder as your working folder.
 
 The commands below use subject 100307. Replace it with your subject's ID.
 
@@ -41,13 +41,13 @@ The commands below use subject 100307. Replace it with your subject's ID.
 ## Step 1. Keep a copy of the existing transform (if there is one)
 
 The subject's transform is `$BIDS_ROOT/derivatives/mne/sub-<id>/meg/sub-<id>_trans.fif`, the file eelbrain
-uses. Step 3 overwrites it. If the subject already has one, for example from the head-model method, copy it
-first. You can then compare the two later.
+uses. Step 3 overwrites it. If the subject already has one, for example from an earlier attempt or from the
+head-model method, copy it first. You can then compare the two later.
 
 ```bash
 cd $BIDS_ROOT/derivatives/mne/sub-100307/meg
-cp sub-100307_trans.fif  sub-100307_desc-headmodel_trans.fif
-cp sub-100307_trans.json sub-100307_desc-headmodel_trans.json
+cp sub-100307_trans.fif  sub-100307_desc-previous_trans.fif
+cp sub-100307_trans.json sub-100307_desc-previous_trans.json
 cd -
 ```
 
@@ -108,23 +108,21 @@ Without eelbrain, the same window opens with
 ## Step 3. Build the transform from your landmarks
 
 ```bash
-python scripts/create_transforms.py $HCP_DIR/MEG-anatomy $BIDS_ROOT --method fiducials --subjects 100307
+python scripts/create_transforms.py $BIDS_ROOT --subjects 100307
 ```
 
-The first argument isn't used by the `fiducials` method, so any folder works there.
-
-This writes `$BIDS_ROOT/derivatives/mne/sub-100307/meg/sub-100307_trans.fif` and its `.json` sidecar. Open
-the sidecar and check its `Fiducials` entry. It should name the file you saved in step 2. If it says
-`MNI-based estimate`, the file wasn't found: go back to step 2 and make sure you clicked **Save MRI Fid.**
+This writes `$BIDS_ROOT/derivatives/mne/sub-100307/meg/sub-100307_trans.fif` and its `.json` sidecar, whose
+`Fiducials` entry names the file you saved in step 2. If it reports `No hand-placed fiducials`, the file wasn't
+found: go back to step 2 and make sure you clicked **Save MRI Fid.**
 
 ## Step 4. Check the result
 
 ```bash
-python scripts/check_coregistration.py $HCP_DIR/MEG-anatomy $BIDS_ROOT --subjects 100307
+python scripts/check_coregistration.py $BIDS_ROOT --subjects 100307
 ```
 
-If the subject has no HCP head model, the script says so and skips that comparison. The sensor check and the
-pictures don't need it.
+If you have HCP's MEG anatomy package, add `--anatomy-root $HCP_DIR/MEG-anatomy`: the script then also
+compares your transform with HCP's head model, which is an independent check of the landmarks.
 
 Look at:
 
@@ -140,6 +138,8 @@ them. Then repeat steps 3 and 4.
 Passing these checks doesn't prove the transform is accurate. They catch a head that is placed badly wrong, but
 a transform that is off by a centimetre or two can still pass. Step 5 is a closer visual check, and step 6
 measures the error if the subject also has a head-model transform.
+
+Report the method in any publication (see [How accurate is it?](#how-accurate-is-it)).
 
 ## Step 5. Confirm in the coregistration window
 
@@ -171,8 +171,22 @@ Warnings:
 
 ## Step 6 (optional). Compare with the head-model transform
 
-If you kept a head-model transform in step 1, this measures how far apart the two put the cortex. Run it in
-Python, started from the same terminal:
+This needs HCP's MEG anatomy package, which the pipeline doesn't otherwise use. Make a head-model transform
+for comparison, keep it under a `desc-headmodel` name, and restore yours:
+
+```bash
+cd $BIDS_ROOT/derivatives/mne/sub-100307/meg
+cp sub-100307_trans.fif sub-100307_desc-manual_trans.fif && cp sub-100307_trans.json sub-100307_desc-manual_trans.json
+cd -
+python scripts/create_transforms.py $BIDS_ROOT --method headmodel --anatomy-root $HCP_DIR/MEG-anatomy --subjects 100307
+cd $BIDS_ROOT/derivatives/mne/sub-100307/meg
+mv sub-100307_trans.fif sub-100307_desc-headmodel_trans.fif && mv sub-100307_trans.json sub-100307_desc-headmodel_trans.json
+mv sub-100307_desc-manual_trans.fif sub-100307_trans.fif && mv sub-100307_desc-manual_trans.json sub-100307_trans.json
+cd -
+```
+
+Skip this if the subject already has a `desc-headmodel` transform. Then measure how far apart the two put the
+cortex, in Python started from the same terminal:
 
 ```python
 import os, numpy as np, mne
@@ -193,7 +207,7 @@ print(f"cortex difference: median {np.median(err):.1f} mm, max {err.max():.1f} m
 
 This only measures the difference. The head-model transform isn't used by your manual transform.
 
-To go back to the head-model transform, copy the `desc-headmodel` files back over `sub-100307_trans.fif` and
+To use the head-model transform instead, copy the `desc-headmodel` files over `sub-100307_trans.fif` and
 `sub-100307_trans.json`.
 
 ---
@@ -216,4 +230,4 @@ To go back to the head-model transform, copy the `desc-headmodel` files back ove
 - Report the method in any publication, and don't mix fiducial-based and head-model subjects without saying so.
 
 For how the transform is computed from the three points, and the other methods, see
-[COREGISTRATION_GUIDE.md](COREGISTRATION_GUIDE.md#--method-fiducials-last-resort).
+[COREGISTRATION_GUIDE.md](COREGISTRATION_GUIDE.md#--method-fiducials-default).

@@ -11,7 +11,7 @@ By the end you will know:
 
 - why HCP data needs special handling for MEG–MRI coregistration;
 - what `dev_head_t` and `trans` are, and how to check them;
-- how fitting HCP's head model gives the MEG–MRI transform, and what limits its accuracy.
+- how three landmarks placed on the MRI give the MEG–MRI transform, and what limits its accuracy.
 
 The commands alone are in [README.md](../README.md). The full reasoning, coordinate frames and other
 coregistration methods are in [COREGISTRATION_GUIDE.md](COREGISTRATION_GUIDE.md).
@@ -34,10 +34,10 @@ MEG sensors ──dev_head_t──▶ head coordinates ──trans──▶ MRI 
 - **`trans`** says where the head is in the MRI. Normally it comes from fitting a digitized head shape onto the
   MRI scalp.
 
-**What is different about HCP:** HCP removed the digitized head shape from the public data, because it reveals
-the face, so `trans` can't be fitted from the raw data. But HCP shares a **head model**: a surface around the
-brain, already in MEG head coordinates. We reconstruct the brain from the raw MRI ourselves and fit HCP's
-surface onto ours. The fit gives `trans`.
+**What is different about HCP:** HCP removed the digitized head shape and fiducials from the public data,
+because they reveal the face, so `trans` can't be fitted from the raw data. But the MEG head frame is *defined*
+by three landmarks: the nasion and the two ear points. We reconstruct the head from the raw MRI ourselves and
+mark those landmarks on it by hand. That gives `trans`.
 
 ---
 
@@ -51,7 +51,7 @@ Open a terminal, activate the Python environment, and set these variables. Repla
 with the real locations. Write to a new output folder, so you don't overwrite an existing dataset.
 
 ```bash
-export HCP_DIR=/path/to/hcp-data                 # holds MEG-StoryMath/, emptyroom/, Structural/, MEG-anatomy/
+export HCP_DIR=/path/to/hcp-data                 # holds MEG-StoryMath/, emptyroom/, Structural/
 export BIDS_ROOT=/path/to/tutorial-bids          # your BIDS dataset (created in step 2)
 export FREESURFER_HOME=/path/to/freesurfer       # contains SetUpFreeSurfer.sh
 cd /path/to/hcptobids                            # run everything from here
@@ -66,10 +66,12 @@ Look at the inputs:
 ls $HCP_DIR/MEG-StoryMath/100307/unprocessed/MEG/    # 8-StoryM, 9-StoryM: the task runs
 ls $HCP_DIR/emptyroom/100307/unprocessed/MEG/        # 1-Rnoise (empty room), 2-Pnoise (participant present)
 ls $HCP_DIR/Structural/100307/unprocessed/3T/        # raw T1w and T2w
-ls $HCP_DIR/MEG-anatomy/100307/MEG/anatomy/          # HCP's head model
 ```
 
-> **Checkpoint 1.** All four folders exist, and the last one contains `100307_MEG_anatomy_headmodel.mat`.
+> **Checkpoint 1.** All three folders exist.
+
+Steps 4 and 7 have optional parts that use HCP's MEG anatomy package (a processed file, not needed by the
+pipeline). If you have it, put it in `$HCP_DIR/MEG-anatomy/100307/MEG/anatomy/`.
 
 ---
 
@@ -146,7 +148,10 @@ tail -f $BIDS_ROOT/derivatives/freesurfer/sub-100307/scripts/recon-all-status.lo
 
 ---
 
-## 4. Look at HCP's head model (while FreeSurfer runs)
+## 4. Look at HCP's head model (optional, while FreeSurfer runs)
+
+This needs the MEG anatomy package. The pipeline doesn't use it, but it shows what HCP made with the head
+shape it withheld, and step 7 uses it to measure how accurate your landmarks are.
 
 ```python
 import os, numpy as np, scipy.io
@@ -165,49 +170,54 @@ print("centre (mm):", hm.bnd.pnt.mean(axis=0).round(1))
 **Question 2.** In the `bti` frame, x points to the nose and y to the left ear. Which axis has the largest
 extent, and does that make sense for a brain? Why is the centre *above* the origin?
 
-**Question 3.** This surface is in MEG head coordinates. Why does that make it useful for coregistration,
-even though it came from HCP's processing and not from our MRI?
+**Question 3.** This surface is in MEG head coordinates. Why does that make it useful for checking a
+coregistration, even though it came from HCP's processing and not from our MRI?
 
 ---
 
 ## 5. Head model and transform
 
-Wait for checkpoint 3 (FreeSurfer finished), then:
+Wait for checkpoint 3 (FreeSurfer finished), then build the head model:
 
 ```bash
 python scripts/make_head_model.py $BIDS_ROOT --subjects 100307
-python scripts/create_transforms.py $HCP_DIR/MEG-anatomy $BIDS_ROOT --subjects 100307
+```
+
+This makes the scalp surface you place the landmarks on. Now place them: follow step 2 of
+[MANUAL_COREGISTRATION.md](MANUAL_COREGISTRATION.md#step-2-mark-the-landmarks-in-eelbrains-coregistration-window)
+(this needs a display), finishing with **Save MRI Fid.** Then build the transform:
+
+```bash
+python scripts/create_transforms.py $BIDS_ROOT --subjects 100307
 ls $BIDS_ROOT/derivatives/freesurfer/sub-100307/bem $BIDS_ROOT/derivatives/mne/sub-100307/meg
 ```
 
-The order matters. `make_head_model.py` creates `bem/brain.surf`, and `create_transforms.py` fits HCP's head
-model onto that surface.
-
-> **Checkpoint 5.** `bem/` contains `brain.surf`, `sub-100307-inner_skull-bem-sol.fif` and
+> **Checkpoint 5.** `bem/` contains `sub-100307-fiducials.fif`, `sub-100307-inner_skull-bem-sol.fif` and
 > `sub-100307-ico-4-src.fif`. `mne/sub-100307/meg/` contains `sub-100307_trans.fif` and a `.json` sidecar whose
-> `Method` is `headmodel` and whose `FitDistanceMedianMM` is a few millimetres.
+> `Method` is `fiducials` and whose `Fiducials` entry names your saved file.
 
 ---
 
 ## 6. Check the alignment
 
 ```bash
-python scripts/check_coregistration.py $HCP_DIR/MEG-anatomy $BIDS_ROOT --subjects 100307
+python scripts/check_coregistration.py $BIDS_ROOT --subjects 100307
 ```
 
-The output has one line comparing HCP's head model with our brain surface, and one sensor-to-scalp line per
-run. The pictures (`*_coreg.png`) go next to the transform, in `$BIDS_ROOT/derivatives/mne/sub-100307/meg/`.
+The output has one sensor-to-scalp line per run. The pictures (`*_coreg.png`) go next to the transform, in
+`$BIDS_ROOT/derivatives/mne/sub-100307/meg/`. If you have the MEG anatomy package, add
+`--anatomy-root $HCP_DIR/MEG-anatomy` for one more line, comparing HCP's head model with our brain surface.
 
 > **Checkpoint 6.** No sensors are inside the scalp, and the nearest sensors are a few centimetres from it.
-> The head-model distances are a few millimetres. In the pictures, the head sits centred in the grey helmet,
-> with the sensors (black dots) all around it.
+> In the pictures, the head sits upright and centred in the grey helmet, with the sensors (black dots) all
+> around it.
 
 How to read the numbers:
 
 - **Sensors inside the scalp**, or a minimum distance of only a few millimetres, means the alignment is wrong.
-- The head-model line is the **fit residual**: how well HCP's surface matches ours after fitting. A few
-  millimetres is normal, because the two surfaces were made by different software. A much larger value means
-  the fit or our `brain.surf` went wrong.
+- The head-model line, if you asked for it, shows how far HCP's surface lands from ours through your
+  transform. Two surfaces made by different software differ by a few millimetres even when the alignment is
+  right; much more means your landmarks are off.
 - The face is missing from the scalp because HCP defaces its MRIs. That's expected.
 
 With a display, you can also look at the alignment interactively:
@@ -221,19 +231,20 @@ mne.viz.plot_alignment(info, trans=f"{bids_root}/derivatives/mne/sub-100307/meg/
                        surfaces=dict(head=0.4, brain=1.0), meg=("helmet", "sensors"), coord_frame="mri")
 ```
 
-**Question 4.** The sensor-to-scalp check uses `dev_head_t`, `trans` and our scalp surface. The fit residual
-uses only `trans` and our brain surface. Which errors can each one catch?
+**Question 4.** The sensor-to-scalp check uses `dev_head_t`, `trans` and our scalp surface. The head-model
+comparison uses only `trans` and our brain surface. Which errors can each one catch?
 
 ---
 
 ## 7. Exercise: how sensitive is the result?
 
-Run this from the `hcptobids` folder. It refits the transform two other ways and measures how far each moves the
+Run this from the `hcptobids` folder. It makes the transform two other ways and measures how far each moves the
 cortex compared with your `trans` file. Your `trans` file isn't changed.
 
 ```python
 import os, sys, numpy as np, mne
 from pathlib import Path
+from mne.io.constants import FIFF
 from mne.transforms import apply_trans
 sys.path.insert(0, "scripts")    # the hcptobids code
 import create_transforms as ct
@@ -250,30 +261,32 @@ def cortex_error(other, name):
     err = np.linalg.norm(apply_trans(other, cortex_head) - cortex_mri, axis=1) * 1000
     print(f"{name:24s} cortex moves: median {np.median(err):.1f} mm, max {err.max():.1f} mm")
 
-# (a) ICP without trimming: use every point pair instead of the best 90%.
-hcp = ct.read_hcp_headmodel_bti(anat, "100307")
-ours = mne.read_surface(sd / "sub-100307/bem/brain.surf")[0] / 1000
-bti_to_mri, _ = ct.fit_headmodel(hcp, ours, keep=1.0)
-cortex_error(bti_to_mri @ np.linalg.inv(ct.BTI_HEAD_TO_HEAD), "headmodel, no trimming")
+# (a) MNE's MNI-based landmark estimate: the markers the coregistration window starts with.
+dig = mne.coreg.get_mni_fiducials("sub-100307", subjects_dir=sd, verbose="error")
+p = {d["ident"]: d["r"] for d in dig}
+mri_to_bti = ct.bti_frame_from_fiducials(p[FIFF.FIFFV_POINT_NASION], p[FIFF.FIFFV_POINT_LPA],
+                                         p[FIFF.FIFFV_POINT_RPA])
+cortex_error(np.linalg.inv(mri_to_bti) @ np.linalg.inv(ct.BTI_HEAD_TO_HEAD), "MNI estimate")
 
-# (b) No head model at all: fiducials (MNI estimate unless you saved your own).
-fid_trans, details = ct.trans_from_fiducials("100307", anat, sd)
-cortex_error(fid_trans, "fiducials")
-print(details)
+# (b) Optional, with the MEG anatomy package: fit HCP's head model to our brain surface instead.
+if anat.exists():
+    hcp = ct.read_hcp_headmodel_bti(anat, "100307")
+    ours = mne.read_surface(sd / "sub-100307/bem/brain.surf")[0] / 1000
+    bti_to_mri, _ = ct.fit_headmodel(hcp, ours)
+    cortex_error(bti_to_mri @ np.linalg.inv(ct.BTI_HEAD_TO_HEAD), "HCP head model")
 ```
 
-> **Checkpoint 7.** Without trimming, the cortex moves by a couple of millimetres. With MNI-estimated
-> fiducials it moves by more than a centimetre, and `details` says the points are an estimate.
+> **Checkpoint 7.** Both lines show the cortex moving by millimetres to centimetres. The head-model line, if
+> you have it, is the closest thing to a measured error for your landmarks.
 
-**Question 5.** Why does including all point pairs change the fit? Look at the bottom of the brain in both
-surfaces.
+**Question 5.** Your landmarks and the MNI estimate both define the same frame from three points. Why can a
+few millimetres of difference in the ear points move cortex far from the ears by more than that?
 
-**Question 6.** Some HCP subjects have no head model. Which method would you use for them, and what would you
-write in the methods section of a paper about its accuracy?
+**Question 6.** What would you write in the methods section of a paper about the accuracy of this transform?
 
-**Optional, with a display:** place the fiducials yourself in `mne coreg`. Load subject `sub-100307` from
-`$BIDS_ROOT/derivatives/freesurfer`, mark the nasion and both ear points, and save. That writes
-`bem/sub-100307-fiducials.fif`. Rerun part (b). How close do you get to the head-model result?
+**Optional, with a display:** move one ear point by a few millimetres in the coregistration window, save, and
+rerun `create_transforms.py` and this exercise. How much does the cortex move? (Restore your original points
+afterwards.)
 
 If something fails, see [README.md, Troubleshooting](../README.md#troubleshooting).
 
@@ -285,14 +298,15 @@ If something fails, see [README.md, Troubleshooting](../README.md#troubleshootin
    mislocated, and differently in each run.
 2. x (front to back) is longest, as expected for a brain. The 4D head frame's origin is midway between the ear
    points, which sit low on the head, so most of the brain lies above it.
-3. MEG head coordinates are the frame the MEG sensors are expressed in (through `dev_head_t`). Once the same
-   surface is located in our MRI, we know where the MEG head frame sits in the MRI, which is `trans`. HCP made
-   the surface with the head shape they later withheld, so it carries that information.
+3. MEG head coordinates are the frame the MEG sensors are expressed in (through `dev_head_t`). If the same
+   surface lands on our brain surface through our `trans`, the transform puts the MEG head frame in the right
+   place in the MRI. HCP made the surface with the head shape they later withheld, so it is an independent
+   reference.
 4. The sensor-to-scalp check catches errors anywhere in the chain, including `dev_head_t`, but only gross ones,
-   since the sensors are centimetres from the scalp. The fit residual catches a bad fit or a bad `brain.surf`
-   at the millimetre level, but says nothing about `dev_head_t`.
-5. The two surfaces differ most at the base of the brain, which the two programs model differently. Including
-   those pairs pulls the fit toward the mismatch. Trimming them leaves the parts where both surfaces describe
-   the same anatomy.
-6. `fiducials`, ideally with hand-placed points. Report it as approximate, and don't mix those subjects with
-   head-model subjects without saying so.
+   since the sensors are centimetres from the scalp. The head-model comparison catches landmark errors at the
+   millimetre level, but says nothing about `dev_head_t`.
+5. The landmarks define the axes. The ear points are only about 15 cm apart, so a small error in their height or
+   depth tilts the whole frame, and the error grows with distance from the axis, for example at the top of the
+   head. A uniform height error shifts every point by that much.
+6. That the transform was made from hand-placed landmarks with no digitized head shape, how the ear points were
+   placed, and, if measured, how far it is from a reference such as HCP's head model. Treat it as approximate.

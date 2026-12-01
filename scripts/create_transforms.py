@@ -4,13 +4,20 @@ Create MEG head -> MRI transforms (trans.fif) for HCP subjects.
 Unprocessed HCP MEG has no digitized head shape, so the transform can't be
 fitted from the MEG data. Three methods are available:
 
-``--method headmodel`` (default)
+``--method fiducials`` (default)
+    The 4D head frame is defined by the nasion and the two preauricular
+    points (origin midway between the ears, x to the nasion, y to the left
+    ear). Marking those points on the MRI by hand therefore gives the
+    transform. Uses no HCP processed files. Reads
+    ``<SUBJECTS_DIR>/sub-<id>/bem/sub-<id>-fiducials.fif``, saved with
+    **Save MRI Fid.** in ``mne coreg`` or eelbrain's coregistration window
+    (docs/MANUAL_COREGISTRATION.md); a subject without that file fails.
+
+``--method headmodel``
     HCP's head model surface (``<id>_MEG_anatomy_headmodel.mat``, a brain
     envelope in 4D head coordinates) is fitted onto the subject's FreeSurfer
-    watershed brain surface with rigid ICP. Uses only the head model file
-    from HCP's MEG anatomy package; the FreeSurfer subject is made from the
-    raw T1w (run_freesurfer.py). Run make_head_model.py first, for
-    ``bem/brain.surf``.
+    watershed brain surface with rigid ICP. Needs ``--anatomy-root``. Run
+    make_head_model.py first, for ``bem/brain.surf``.
 
 ``--method transform``
     HCP's own coregistration: ``bti2spm`` in ``<id>_MEG_anatomy_transform.txt``
@@ -23,24 +30,16 @@ fitted from the MEG data. Three methods are available:
           -> FreeSurfer surface RAS ("mri")       from the subject's orig.mgz
 
     Only valid if the FreeSurfer subject was reconstructed from
-    T1w_acpc_dc_restore, which the default pipeline doesn't do. See
-    docs/COREGISTRATION_GUIDE.md.
-
-``--method fiducials``
-    The 4D head frame is defined by the nasion and the two preauricular
-    points (origin midway between the ears, x to the nasion, y to the left
-    ear). Marking those points on the MRI therefore gives the transform. Uses
-    ``<SUBJECTS_DIR>/sub-<id>/bem/sub-<id>-fiducials.fif`` (e.g. saved from
-    ``mne coreg``), or MNE's MNI-based estimate if that file doesn't exist.
-    Least accurate; for subjects with no HCP MEG anatomy at all.
+    T1w_acpc_dc_restore, which the default pipeline doesn't do. Needs
+    ``--anatomy-root``. See docs/COREGISTRATION_GUIDE.md.
 
 Output, where eelbrain reads it:
     <bids_root>/derivatives/mne/sub-<id>/meg/sub-<id>_trans.fif
     <bids_root>/derivatives/mne/sub-<id>/meg/sub-<id>_trans.json   (method and details)
 
 Usage:
-    python scripts/create_transforms.py <anatomy_root> <bids_root>
-        [--method headmodel|transform|fiducials]
+    python scripts/create_transforms.py <bids_root>
+        [--method fiducials|headmodel|transform] [--anatomy-root <MEG-anatomy root>]
         [--subjects-dir <SUBJECTS_DIR>] [--subjects ID ...]
 """
 
@@ -242,17 +241,27 @@ def trans_from_hcp_headmodel(subject_id: str, anatomy_root: Path,
     return trans, details
 
 
-def trans_from_fiducials(subject_id: str, anatomy_root: Path,
-                         subjects_dir: Path) -> Tuple[np.ndarray, dict]:
-    """Head -> MRI from nasion/LPA/RPA in MRI space, via the 4D head frame definition."""
+def trans_from_fiducials(subject_id: str, anatomy_root: Optional[Path],
+                         subjects_dir: Path, allow_estimate: bool = False) -> Tuple[np.ndarray, dict]:
+    """
+    Head -> MRI from nasion/LPA/RPA in MRI space, via the 4D head frame definition.
+
+    Uses the hand-placed fiducials in ``bem/sub-<id>-fiducials.fif``. Without
+    that file it raises ``FileNotFoundError``, unless ``allow_estimate`` is
+    True, in which case MNE's MNI-based estimate is used (for demonstrations
+    only: it is about 15 mm off). ``anatomy_root`` isn't used.
+    """
     fs_subject = f"sub-{subject_id}"
     fid_file = subjects_dir / fs_subject / "bem" / f"{fs_subject}-fiducials.fif"
     if fid_file.exists():
         dig, _ = mne.io.read_fiducials(fid_file)
         source = str(fid_file)
-    else:
+    elif allow_estimate:
         dig = mne.coreg.get_mni_fiducials(fs_subject, subjects_dir=subjects_dir, verbose="error")
         source = "MNI-based estimate (mne.coreg.get_mni_fiducials), not hand-placed"
+    else:
+        raise FileNotFoundError(f"No hand-placed fiducials: {fid_file} (place them and click "
+                                "Save MRI Fid., see docs/MANUAL_COREGISTRATION.md)")
 
     points = {d["ident"]: d["r"] for d in dig if d["kind"] == FIFF.FIFFV_POINT_CARDINAL}
     mri_to_bti = bti_frame_from_fiducials(points[FIFF.FIFFV_POINT_NASION],
@@ -264,24 +273,27 @@ def trans_from_fiducials(subject_id: str, anatomy_root: Path,
 
 # method name -> (function, description written to the JSON sidecar)
 METHODS = {
+    "fiducials": (trans_from_fiducials,
+                  "4D head frame (origin between the ears, x to nasion) built from "
+                  "hand-placed fiducials in MRI space"),
     "headmodel": (trans_from_hcp_headmodel,
                   "Rigid trimmed ICP of HCP's single-shell head model onto the "
                   "FreeSurfer watershed brain surface"),
     "transform": (trans_from_hcp_transform,
                   "HCP MEG anatomy bti2spm, combined with the 4D->RAS head rotation "
                   "and FreeSurfer's scanner->surface RAS transform"),
-    "fiducials": (trans_from_fiducials,
-                  "4D head frame (origin between the ears, x to nasion) built from "
-                  "fiducials in MRI space"),
 }
+
+# Methods that read HCP's MEG anatomy package, and so need anatomy_root.
+NEEDS_ANATOMY = ("headmodel", "transform")
 
 
 # ---------------------------------------------------------------------------
 # Driver
 # ---------------------------------------------------------------------------
 
-def create_trans(subject_id: str, anatomy_root: Path, subjects_dir: Path,
-                 bids_root: Path, method: str = "headmodel") -> Tuple[bool, str]:
+def create_trans(subject_id: str, anatomy_root: Optional[Path], subjects_dir: Path,
+                 bids_root: Path, method: str = "fiducials") -> Tuple[bool, str]:
     """
     Write ``sub-<id>_trans.fif`` (and a JSON sidecar) for one subject.
 
@@ -316,24 +328,25 @@ def create_trans(subject_id: str, anatomy_root: Path, subjects_dir: Path,
     return True, f"Wrote {fname} ({method})"
 
 
-def create_all_transforms(anatomy_root: Path, bids_root: Path,
+def create_all_transforms(bids_root: Path, anatomy_root: Optional[Path] = None,
                           subjects_dir: Optional[Path] = None,
                           subjects: Optional[List[str]] = None,
-                          method: str = "headmodel") -> dict:
+                          method: str = "fiducials") -> dict:
     """
     Create transform files for several subjects.
 
     Parameters
     ----------
-    anatomy_root : Path
-        HCP MEG anatomy root, containing ``<id>/MEG/anatomy/``.
     bids_root : Path
         BIDS root. Transforms go in ``derivatives/mne/sub-<id>/meg``.
+    anatomy_root : Path, optional
+        HCP MEG anatomy root, containing ``<id>/MEG/anatomy/``. Needed only
+        for the ``headmodel`` and ``transform`` methods.
     subjects_dir : Path, optional
         FreeSurfer SUBJECTS_DIR (default: ``bids_root/derivatives/freesurfer``).
     subjects : list of str, optional
         Subject IDs. If None, every BIDS subject except ``sub-emptyroom``.
-    method : {"headmodel", "transform", "fiducials"}
+    method : {"fiducials", "headmodel", "transform"}
         How to get the transform; see the module docstring.
 
     Returns
@@ -341,7 +354,10 @@ def create_all_transforms(anatomy_root: Path, bids_root: Path,
     dict
         ``{"completed": [ids], "failed": [ids]}``
     """
-    anatomy_root, bids_root = Path(anatomy_root), Path(bids_root)
+    if method in NEEDS_ANATOMY and anatomy_root is None:
+        raise ValueError(f"--method {method} needs the HCP MEG anatomy root (--anatomy-root)")
+    bids_root = Path(bids_root)
+    anatomy_root = Path(anatomy_root) if anatomy_root is not None else None
     subjects_dir = get_subjects_dir(bids_root, subjects_dir)
     subjects = subjects or find_subjects(bids_root)
     print(f"MEG -> MRI transforms (method: {method}) for {len(subjects)} subjects")
@@ -357,16 +373,16 @@ def create_all_transforms(anatomy_root: Path, bids_root: Path,
 
 def main():
     parser = argparse.ArgumentParser(description="Create MEG head -> MRI transforms for HCP subjects")
-    parser.add_argument(
-        "anatomy_root", type=Path,
-        help="HCP MEG anatomy root containing <id>/MEG/anatomy/",
-    )
     parser.add_argument("bids_root", type=Path, help="BIDS root directory")
     parser.add_argument(
-        "--method", choices=METHODS, default="headmodel",
-        help="headmodel (default): fit HCP's head model to our brain surface; transform: "
-             "HCP's bti2spm, only with a FreeSurfer recon of T1w_acpc_dc_restore; "
-             "fiducials: nasion/ear points on the MRI",
+        "--method", choices=METHODS, default="fiducials",
+        help="fiducials (default): hand-placed nasion/ear points on the MRI, no HCP processed "
+             "files; headmodel: fit HCP's head model to our brain surface; transform: HCP's "
+             "bti2spm, only with a FreeSurfer recon of T1w_acpc_dc_restore",
+    )
+    parser.add_argument(
+        "--anatomy-root", type=Path, default=None,
+        help="HCP MEG anatomy root containing <id>/MEG/anatomy/ (headmodel and transform only)",
     )
     parser.add_argument(
         "--subjects-dir", type=Path, default=None,
@@ -374,8 +390,10 @@ def main():
     )
     parser.add_argument("--subjects", nargs="+", help="Subject IDs (e.g., 100307 102816)")
     args = parser.parse_args()
+    if args.method in NEEDS_ANATOMY and args.anatomy_root is None:
+        parser.error(f"--method {args.method} needs --anatomy-root")
 
-    create_all_transforms(args.anatomy_root, args.bids_root, args.subjects_dir,
+    create_all_transforms(args.bids_root, args.anatomy_root, args.subjects_dir,
                           args.subjects, args.method)
 
 

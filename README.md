@@ -10,7 +10,7 @@ subject's own MRI, a FreeSurfer anatomy, head model, source space and MEG → MR
 | `scripts/convert_empty_room_to_bids.py` | Convert only the noise recordings (same code as `hcp2bids.py`) |
 | `scripts/run_freesurfer.py` | `recon-all` on the raw BIDS T1w |
 | `scripts/make_head_model.py` | Watershed BEM, single-layer BEM + solution, ico-4 source space, fsaverage link |
-| `scripts/create_transforms.py` | MEG head → MRI `trans.fif`, by fitting HCP's head model to our brain surface |
+| `scripts/create_transforms.py` | MEG head → MRI `trans.fif`, from landmarks placed by hand on the MRI |
 | `scripts/check_coregistration.py` | Numeric checks and pictures of the MEG ↔ MRI alignment |
 | `scripts/common.py` | Shared constants (coordinate frames) and helpers |
 | `eelbrain/pipeline.py` | Minimal eelbrain pipeline, to open the dataset in eelbrain's GUI |
@@ -21,8 +21,8 @@ Documentation:
 - [docs/TUTORIAL.md](docs/TUTORIAL.md): one subject end to end, with explanations
 - [docs/COREGISTRATION_GUIDE.md](docs/COREGISTRATION_GUIDE.md): how the coregistration works, other methods,
   measured accuracy, known limitations
-- [docs/MANUAL_COREGISTRATION.md](docs/MANUAL_COREGISTRATION.md): making the transform by hand from three
-  landmarks, with no HCP processed files
+- [docs/MANUAL_COREGISTRATION.md](docs/MANUAL_COREGISTRATION.md): placing the three landmarks that define the
+  transform, step by step
 
 ## Prerequisites
 
@@ -34,24 +34,24 @@ A Python environment from `environment.yml` or `requirements.txt`, and FreeSurfe
 From the HCP Young Adult release (<https://www.humanconnectome.org/study/hcp-young-adult>), for each subject:
 
 - unprocessed MEG: the StoryM task runs and the noise recordings (Rnoise, Pnoise);
-- unprocessed 3T structural MRI;
-- the MEG anatomy package, for `<id>_MEG_anatomy_headmodel.mat`. It is the only processed HCP file used.
+- unprocessed 3T structural MRI.
 
-Each HCP package unpacks to `<id>/...`. Keep each kind in its own folder. The folder names below are the ones
-used in the docs; the scripts take each folder as an argument, so any names work.
+No processed HCP files are used. Each HCP package unpacks to `<id>/...`. Keep each kind in its own folder. The
+folder names below are the ones used in the docs; the scripts take each folder as an argument, so any names
+work.
 
 ```
 $HCP_DIR/
 ├── MEG-StoryMath/<id>/unprocessed/MEG/{8,9}-StoryM/{4D,EPRIME}/
 ├── emptyroom/<id>/unprocessed/MEG/{1-Rnoise,2-Pnoise}/4D/
-├── Structural/<id>/unprocessed/3T/{T1w_MPR1,T2w_SPC1}/
-└── MEG-anatomy/<id>/MEG/anatomy/<id>_MEG_anatomy_headmodel.mat
+└── Structural/<id>/unprocessed/3T/{T1w_MPR1,T2w_SPC1}/
 ```
 
-Why the head model: HCP removed the digitized head shape from the public MEG data, so the MEG → MRI transform
-can't be fitted from the raw data. HCP's head model is a brain surface in MEG head coordinates, made with that
-head shape. Fitting it onto the brain surface of our own FreeSurfer reconstruction gives the transform. See
-[docs/COREGISTRATION_GUIDE.md](docs/COREGISTRATION_GUIDE.md) for the details and the alternatives.
+Why by hand: HCP removed the digitized head shape and fiducials from the public MEG data, so the MEG → MRI
+transform can't be fitted from the raw data. The MEG head frame is defined by three landmarks (nasion and the
+two ear points), so marking them on the subject's MRI gives the transform. See
+[docs/COREGISTRATION_GUIDE.md](docs/COREGISTRATION_GUIDE.md) for the details, the accuracy and the
+alternatives that use HCP's processed MEG anatomy files.
 
 ## Output layout
 
@@ -59,8 +59,9 @@ head shape. Fitting it onto the brain surface of our own FreeSurfer reconstructi
 $BIDS_ROOT/
 ├── sub-<id>/
 │   ├── anat/  sub-<id>_T1w.nii.gz, _T2w.nii.gz          raw scanner-space scans
-│   └── meg/   sub-<id>_task-storymath_run-<N>_meg.fif + sidecars (head position, AssociatedEmptyRoom)
-├── sub-emptyroom/ses-<YYYYMMDD>/meg/  ..._task-noise_acq-{rnoise,pnoise}_meg.fif
+│   └── meg/   sub-<id>_task-storymath_run-<N>_meg.fif + sidecars (head position, AssociatedEmptyRoom),
+│              sub-<id>_coordsystem.json (landmark and head coil coordinates empty: HCP has no digitization)
+├── sub-emptyroom/ses-<YYYYMMDD>/meg/  ..._task-noise_acq-{rnoise,pnoise}_run-<HHMM>_meg.fif   (date, start time UTC)
 └── derivatives/
     ├── freesurfer/   SUBJECTS_DIR: sub-<id>/ (recon of the raw T1w in anat/), fsaverage
     │                 sub-<id>/bem/sub-<id>-{head,inner_skull-bem,inner_skull-bem-sol,ico-4-src}.fif
@@ -75,14 +76,14 @@ The layout is the one eelbrain's pipeline reads, so the dataset can be opened wi
 Set these once:
 
 ```bash
-export HCP_DIR=/path/to/hcp-data              # holds MEG-StoryMath/, emptyroom/, Structural/, MEG-anatomy/
+export HCP_DIR=/path/to/hcp-data              # holds MEG-StoryMath/, emptyroom/, Structural/
 export BIDS_ROOT=$HCP_DIR/hcp-bids            # output
 export FREESURFER_HOME=/path/to/freesurfer    # contains SetUpFreeSurfer.sh
 cd /path/to/hcptobids
 ```
 
 Each step takes `--subjects 100307 ...`. Without it, each step processes every subject that is ready for it.
-The order matters: FreeSurfer reads the T1w from step 1, and the transform is fitted to a surface from step 3.
+The order matters: FreeSurfer reads the T1w from step 1, and the landmarks are placed on the scalp from step 3.
 
 **1. Raw data to BIDS** (minutes per subject)
 
@@ -97,33 +98,37 @@ python scripts/run_freesurfer.py $BIDS_ROOT --subjects 100307 --n-threads 8
 tail -f $BIDS_ROOT/derivatives/freesurfer/sub-100307/scripts/recon-all-status.log   # progress
 ```
 
-**3. Head model** (after recon-all has finished; also makes `bem/brain.surf`, which step 4 fits to)
+**3. Head model** (after recon-all has finished; also makes the scalp surface used in step 4)
 
 ```bash
 python scripts/make_head_model.py $BIDS_ROOT --subjects 100307
 ```
 
-**4. MEG → MRI transform** (seconds)
+**4. MEG → MRI transform** (a few minutes per subject, by hand)
+
+Place the nasion and both ear points on the MRI and click **Save MRI Fid.** in eelbrain's coregistration window
+(or `mne coreg`), as in [docs/MANUAL_COREGISTRATION.md](docs/MANUAL_COREGISTRATION.md). Then:
 
 ```bash
-python scripts/create_transforms.py $HCP_DIR/MEG-anatomy $BIDS_ROOT --subjects 100307
+python scripts/create_transforms.py $BIDS_ROOT --subjects 100307
 ```
 
-The default is `--method headmodel`. For subjects without a head model file, the last resort is
-`--method fiducials` ([step by step](docs/MANUAL_COREGISTRATION.md)); see the guide for the methods and
-their measured accuracy.
+The default, `--method fiducials`, builds the transform from the saved landmarks. A subject without saved
+landmarks fails. If you have HCP's MEG anatomy package, `--method headmodel --anatomy-root
+$HCP_DIR/MEG-anatomy` fits HCP's head model instead; see the guide for the methods and their measured accuracy.
 
 **5. Check the alignment**
 
 ```bash
-python scripts/check_coregistration.py $HCP_DIR/MEG-anatomy $BIDS_ROOT --subjects 100307
+python scripts/check_coregistration.py $BIDS_ROOT --subjects 100307
 ```
 
 What to expect:
 - **no sensors inside the scalp**, with the nearest sensors a few centimetres away;
-- the head-model line is the ICP fit residual, normally a few millimetres. It isn't an independent check,
-  because the transform was fitted to that surface;
-- `derivatives/mne/sub-<id>/meg/*_coreg.png`: head centred in the helmet, sensors all around it.
+- `derivatives/mne/sub-<id>/meg/*_coreg.png`: head upright and centred in the helmet, sensors all around it.
+
+With `--anatomy-root $HCP_DIR/MEG-anatomy`, it also compares the result with HCP's head model, if the subject
+has one: an independent check of the landmarks.
 
 ## Using the result in MNE
 
@@ -159,8 +164,9 @@ deno run -ERWN jsr:@bids/validator $BIDS_ROOT
 | `KeyError: 'HCP_DIR'` in Python | Python was started from a terminal without the variables. Export them and restart Python |
 | `FreeSurfer not found` | Set `FREESURFER_HOME` or pass `--freesurfer-home` |
 | `No Rnoise/Pnoise 4D data found` | `--noise-root` must point at the `emptyroom/` folder with `unprocessed/MEG` inside each subject, not the QC `datacheck` package |
-| `..._MEG_anatomy_headmodel.mat` not found | Put the subject's head model file in `MEG-anatomy/<id>/MEG/anatomy/` |
+| `No hand-placed fiducials` | Place the landmarks and click **Save MRI Fid.** ([docs/MANUAL_COREGISTRATION.md](docs/MANUAL_COREGISTRATION.md)) |
+| `..._MEG_anatomy_headmodel.mat` not found (`--method headmodel`) | Put the subject's head model file in `MEG-anatomy/<id>/MEG/anatomy/` |
 | `No FreeSurfer orig.mgz` | Run step 2 first, or check `recon-all.log` in the subject's `scripts/` folder |
 | `No watershed brain surface` | Run step 3 before step 4 |
 | FreeSurfer license error | Put `license.txt` in `$FREESURFER_HOME`, or set `FS_LICENSE` to its path |
-| Sensors inside the scalp, or a large fit residual | Look at the alignment picture and at the watershed surfaces in Freeview ([docs/INSTALL.md](docs/INSTALL.md#using-freesurfer)); the watershed may have failed |
+| Sensors inside the scalp, or a tilted head | Check the landmarks in the coregistration window; look at the watershed surfaces in Freeview ([docs/INSTALL.md](docs/INSTALL.md#using-freesurfer)), the watershed may have failed |

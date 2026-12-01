@@ -20,8 +20,8 @@ Source analysis needs three things to agree:
 2. where the head is in the MRI (**head → MRI**, the `trans` file);
 3. a head model (BEM) and source space built from **the same MRI** the `trans` points into.
 
-The pipeline uses HCP's **unprocessed** MEG and MRI. From HCP's processed data it uses exactly one file per
-subject: the MEG head model, `<id>_MEG_anatomy_headmodel.mat`, from the "MEG anatomy" package.
+The pipeline uses only HCP's **unprocessed** MEG and MRI. By default it uses no processed HCP files; two
+optional methods use files from HCP's "MEG anatomy" package (section 5).
 
 ## 2. The core problem
 
@@ -45,10 +45,10 @@ with the head shape before removing it, and two of their processed files carry t
 - `<id>_MEG_anatomy_transform.txt` holds matrices from the MEG head frame into HCP's **processed** MRI spaces;
 - `<id>_MEG_anatomy_headmodel.mat` holds a brain-envelope surface **in the MEG head frame**.
 
-The transform file is only usable together with HCP's processed T1w, because every matrix in it points into
-that image's space or into HCP's 1 mm resampled anatomy. The head model needs no other HCP file: it is a
-surface in MEG head coordinates, so fitting it onto a brain surface from any MRI of the subject gives the
-head → MRI transform. That is the approach used here.
+The default method uses neither. The 4D head frame is *defined* by three landmarks: origin midway between the
+ear points, x axis through the nasion. Marking the same three landmarks on the subject's MRI therefore gives the
+head → MRI transform, from unprocessed data alone. Its accuracy depends on placing the points where HCP's
+technicians placed theirs (section 5).
 
 ## 3. Coordinate frames
 
@@ -75,7 +75,10 @@ frame by a small angle. It doesn't matter here, because both `dev_head_t` and `t
 - **Task MEG.** Each StoryM run is written as FIF with events taken from the trigger channel.
 - **Noise.** HCP records two noise recordings per session. Rnoise is the empty room. Pnoise is recorded
   with the participant in the MEG but no task. Both go under `sub-emptyroom/ses-<date>`, told apart by `acq-`.
-  Rnoise is linked to the task runs as `AssociatedEmptyRoom`.
+  Every subject has their own noise recordings, so several subjects can share a date; `run-<HHMM>` (the
+  recording's start time, UTC) keeps each recording in its own file. MNE-BIDS requires an empty-room session to
+  be the date alone, so the time can't go in the session label. Each subject's Rnoise is linked to their task
+  runs as `AssociatedEmptyRoom`.
 - **MRI.** The raw `T1w_MPR1` and `T2w_SPC1` go to `anat/`.
 
 ### Step 2: Restore the head position (device → head)
@@ -108,13 +111,80 @@ It took 28 minutes with 8 threads.
 
 In `derivatives/freesurfer/sub-<id>/bem/`:
 
-- watershed surfaces, including `brain.surf` (used in step 5) and `sub-<id>-head.fif` (scalp);
+- watershed surfaces, including `sub-<id>-head.fif` (scalp, where the landmarks are placed in step 5) and
+  `brain.surf` (used by `--method headmodel`);
 - single-layer BEM `sub-<id>-inner_skull-bem.fif` and its solution `-bem-sol.fif` (one layer is enough for
   MEG);
 - source space `sub-<id>-ico-4-src.fif`;
 - a link to FreeSurfer's `fsaverage`, for morphing.
 
-### Step 5: Fit HCP's head model (`create_transforms.py`, `--method headmodel`)
+### Step 5: Landmarks and transform (`create_transforms.py`, `--method fiducials`)
+
+The nasion, LPA and RPA are placed by hand on the scalp in eelbrain's coregistration window (`mne coreg`) and
+saved with **Save MRI Fid.** as `derivatives/freesurfer/sub-<id>/bem/sub-<id>-fiducials.fif`
+([MANUAL_COREGISTRATION.md](MANUAL_COREGISTRATION.md) has the steps). `create_transforms.py` then builds the 4D
+head frame from them (`bti_frame_from_fiducials`) and writes
+`trans = inv(MRI → 4D head) @ inv(BTI_HEAD_TO_HEAD)` as `derivatives/mne/sub-<id>/meg/sub-<id>_trans.fif`,
+where eelbrain reads it. The JSON sidecar records the method and the fiducials file. A subject with no saved
+fiducials fails rather than falling back to an estimate.
+
+### Step 6: Check (`check_coregistration.py`)
+
+| Check | What it tests |
+|---|---|
+| Sensor-to-scalp distance, **0 sensors inside the scalp** | the whole chain: head position, trans, our surfaces |
+| Pictures `derivatives/mne/sub-<id>/meg/*_coreg.png`: head upright and centred in the helmet | gross errors |
+| With `--anatomy-root`: HCP's head model vs our brain surface | the landmarks, independently, if the subject has a head model |
+
+The first two are sanity checks: a transform that is a centimetre off can pass them. See section 5 for the
+accuracy measured on 100307.
+
+**Pitfalls:**
+
+- HCP's MRIs are defaced, so the scalp surface has no face. The nasion is usually still visible; this doesn't
+  matter for a single-layer MEG BEM.
+- MNE's 3D plotting needs a working Qt display, so `check_coregistration.py` renders with plain pyvista
+  offscreen.
+
+---
+
+## 5. Methods and their accuracy
+
+`create_transforms.py --method` chooses how to get the transform:
+
+| Method | Uses | Needs |
+|---|---|---|
+| `fiducials` (default) | hand-placed landmarks on the MRI | nothing beyond the unprocessed data |
+| `headmodel` | HCP's head model, fitted to our brain surface | `<id>_MEG_anatomy_headmodel.mat`, `--anatomy-root` |
+| `transform` | HCP's own coregistration | `transform.txt` and a FreeSurfer recon of HCP's processed T1w, `--anatomy-root` |
+
+Accuracy on 100307, compared with HCP's transform:
+
+| Method | Cortex, median (max) | Sensors, median (max) |
+|---|---|---|
+| `fiducials`, hand-placed (best of three attempts, vs `headmodel`) | 11 mm | not measured |
+| `fiducials`, MNI-estimated points | 15.0 (18.9) mm | not measured |
+| `headmodel` | 1.4 (2.6) mm | 2.2 (4.0) mm |
+| `transform` | reference | reference |
+
+### `--method fiducials` (default)
+
+The 4D head frame is defined by the nasion and ear points (origin midway between the ears, x through the
+nasion, y toward the left ear). Marking those three points on the MRI therefore defines the transform.
+
+- It uses `derivatives/freesurfer/sub-<id>/bem/sub-<id>-fiducials.fif`. Make it in `mne coreg` or eelbrain's
+  coregistration window: load the subject, place the three points on the scalp, then click **Save MRI Fid.**
+  Step by step: [MANUAL_COREGISTRATION.md](MANUAL_COREGISTRATION.md).
+- MNE's MNI-based estimate (`mne.coreg.get_mni_fiducials`, the starting markers in the window) was about
+  **15 mm** off for 100307. The script doesn't use it; it's only available from Python
+  (`trans_from_fiducials(..., allow_estimate=True)`), for checking that the pipeline runs.
+- Hand-placed fiducials did better on 100307: about 11 mm (median) in the best of three attempts. Accuracy
+  depends on placing the points where HCP's technicians placed their coils, and there is no head shape to
+  refine the result. The ear points were the main error, about 1 cm lower than HCP's; see
+  [MANUAL_COREGISTRATION.md](MANUAL_COREGISTRATION.md#how-accurate-is-it). Treat results as approximate and
+  say so in any publication.
+
+### `--method headmodel`
 
 HCP's `headmodel.mat` is a FieldTrip single-shell model: 5000 vertices in 4D head coordinates, in mm. It is an
 envelope of the brain, not the inner skull. It is fitted onto our watershed `brain.surf` with rigid ICP
@@ -123,71 +193,30 @@ envelope of the brain, not the inner skull. It is fitted onto our watershed `bra
 1. **Start:** rotate 4D head axes to RAS (head upright) and match the two surfaces' centres.
 2. **Iterate:** pair each HCP vertex with its nearest `brain.surf` vertex, drop the worst 10% of pairs, then
    solve for the best rotation and translation (Kabsch/SVD). Repeat until the transform stops changing.
-3. **Combine:** `trans = (4D head → MRI from ICP) @ inv(BTI_HEAD_TO_HEAD)`, written as
-   `derivatives/mne/sub-<id>/meg/sub-<id>_trans.fif`, where eelbrain reads it. The JSON sidecar records the
+3. **Combine:** `trans = (4D head → MRI from ICP) @ inv(BTI_HEAD_TO_HEAD)`. The JSON sidecar records the
    method and fit residuals.
+
+It works with a FreeSurfer reconstruction from any T1w of the subject. Run `make_head_model.py` before
+`create_transforms.py`, so that `bem/brain.surf` exists.
 
 The trimming step matters: the two surfaces differ in some places, especially at the base of the brain, and
 those places shouldn't pull the fit. Trimming 10% instead of 0% moves the cortex by 2.1 mm (median) for 100307.
 
-### Step 6: Check (`check_coregistration.py`)
+On 100307 the fit residual was 2.5 mm median (7.5 mm 95th percentile), and the sensors were 23–44 mm from the
+scalp, none inside. The method was validated once against HCP's own transform. That transform is valid for a
+FreeSurfer reconstruction of HCP's processed T1w; it was carried into the raw-T1w space with
+`mri_robust_register`, which leaves the two brain surfaces within 1.3 mm (median). Compared with it, the
+head-model transform moves cortical source points by 1.4 mm median (2.6 mm max) and MEG sensors by 2.2 mm
+(4.0 mm). A functional test agreed: the evoked response to the most frequent StoryM trigger (code 88, 105
+trials, peak around 210 ms), localized with dSPM using either transform, put transverse temporal cortex
+(primary auditory) at or near the top of the regions in both hemispheres, with nearly the same region ranking.
 
-| Check | 100307 | What it tests |
-|---|---|---|
-| ICP fit residual (sidecar `FitDistanceMedianMM`) | 2.5 mm median, 7.5 mm 95th percentile | how well the two surfaces match after fitting |
-| Sensor-to-scalp distance | 23–44 mm, **0 sensors inside the scalp** | the whole chain: head position, trans, our surfaces |
-| Pictures `derivatives/mne/sub-<id>/meg/*_coreg.png` | head centred in the helmet | gross errors |
-
-These are sanity checks, not proof of accuracy, so the method was also validated once against HCP's own
-transform for 100307. That transform is valid for a FreeSurfer reconstruction of HCP's processed T1w; it was
-carried into the raw-T1w space with `mri_robust_register`, which leaves the two brain surfaces within 1.3 mm
-(median). Compared with it, the head-model transform moves:
-
-| | Median | Max |
-|---|---|---|
-| cortical source points | 1.4 mm | 2.6 mm |
-| MEG sensors | 2.2 mm | 4.0 mm |
-
-A functional test agreed. The evoked response to the most frequent StoryM trigger (code 88, 105 trials, peak
-around 210 ms) was localized with dSPM using either transform. Both put transverse temporal cortex (primary
-auditory) at or near the top of the regions in both hemispheres, with nearly the same region ranking.
-
-**Pitfalls:**
+Pitfalls:
 
 - HCP's head model is a brain envelope. Compared with the watershed *inner skull* it looks about 5 mm off;
   compared with the watershed *brain* surface it matches. Always fit it to `brain.surf`.
 - `check_coregistration.py`'s head-model comparison is the fit residual for this method, not an independent
   check, because the transform was fitted to that surface.
-- HCP's MRIs are defaced, so the scalp surface has no face. This doesn't matter for a single-layer MEG BEM.
-- MNE's 3D plotting needs a working Qt display, so `check_coregistration.py` renders with plain pyvista
-  offscreen.
-
----
-
-## 5. Other methods, for subjects with different files
-
-`create_transforms.py --method` chooses how to get the transform:
-
-```
-Is <id>_MEG_anatomy_headmodel.mat available?
-├── yes ──────────────────────────────────────────────▶ headmodel (standard)
-└── no ── Are transform.txt AND HCP's processed T1w available?
-          ├── yes ────────────────────────────────────▶ transform
-          └── no ─────────────────────────────────────▶ fiducials (last resort)
-```
-
-Accuracy on 100307, compared with HCP's transform:
-
-| Method | Cortex, median (max) | Sensors, median (max) |
-|---|---|---|
-| `headmodel` | 1.4 (2.6) mm | 2.2 (4.0) mm |
-| `transform` | reference | reference |
-| `fiducials`, MNI-estimated points | 15.0 (18.9) mm | not measured |
-
-### `--method headmodel` (standard)
-
-Section 4. It needs only `headmodel.mat`, and it works with a FreeSurfer reconstruction from any T1w of the
-subject. Run `make_head_model.py` before `create_transforms.py`, so that `bem/brain.surf` exists.
 
 Fitted to a reconstruction of HCP's processed T1w instead of the raw one, it differed from HCP's transform by
 about the same amount (cortex 1.5 mm median). Most of the difference is therefore in the fit itself, not in the
@@ -228,31 +257,16 @@ Notes on HCP transform files, from checking 57 subjects:
 - all of them point to `T1w_acpc_dc_restore` and are internally consistent (`spm2bti == vox2bti @ spm2vox`);
 - some have an extra `vox2bti_registered` matrix, which was identical to `vox2bti` in every case checked.
 
-### `--method fiducials` (last resort)
-
-For subjects with no HCP MEG anatomy at all. The 4D head frame is defined by the nasion and ear points (origin
-midway between the ears, x through the nasion, y toward the left ear). Marking those three points on the MRI
-therefore defines the transform.
-
-- It uses `derivatives/freesurfer/sub-<id>/bem/sub-<id>-fiducials.fif`. Make it in `mne coreg`: load the
-  subject, place the three points on the scalp, then save. Step by step: [MANUAL_COREGISTRATION.md](MANUAL_COREGISTRATION.md).
-- Without that file it falls back to `mne.coreg.get_mni_fiducials`, which was about **15 mm** off for 100307.
-  That's fine for checking that the pipeline runs, not for analysis.
-- Hand-placed fiducials did somewhat better on 100307: about 11 mm (median) in the best of three attempts.
-  Accuracy depends on placing the points where HCP's technicians placed their coils, and there is no head shape
-  to refine the result. The ear points were the main error, about 1 cm lower than HCP's; see
-  [MANUAL_COREGISTRATION.md](MANUAL_COREGISTRATION.md#how-accurate-is-it). Treat results as approximate and
-  say so in any publication.
-
 ---
 
 ## 6. Known limitations
 
-- Empty-room sessions are named by date, so two subjects recorded on the same day overwrite each other.
 - Pnoise (noise with the participant present) is filed under `sub-emptyroom`, although it isn't an empty-room
-  recording.
-- `coordsystem.json` has no landmark coordinates, because there is no digitization.
-- The raw T1w has no gradient-distortion correction. This is part of the 1.4 mm difference from HCP's
-  transform.
-- The ICP fit is rigid and uses one surface. A poor watershed `brain.surf` gives a poor fit, so check the
-  pictures and the fit residual for every subject.
+  recording. Only Rnoise is linked as `AssociatedEmptyRoom`, for the noise covariance.
+- `coordsystem.json` has empty `HeadCoilCoordinates` and `AnatomicalLandmarkCoordinates`, because HCP's public
+  MEG data include no digitization. Its `HCPNote` field says so.
+- The default transform is only as good as the hand-placed landmarks; check the pictures for every subject.
+- The raw T1w has no gradient-distortion correction. This is part of the 1.4 mm difference between
+  `--method headmodel` and HCP's transform.
+- The `headmodel` ICP fit is rigid and uses one surface. A poor watershed `brain.surf` gives a poor fit, so
+  check the pictures and the fit residual for every subject.

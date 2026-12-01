@@ -219,6 +219,14 @@ def convert_subject_meg(meg_subject_dir: Path, bids_root: Path,
             "HCPNote": "HCP MEG data do not include digitized headshape or fiducials",
         })
 
+    coordsystem_json = BIDSPath(subject=subject, datatype="meg", suffix="coordsystem",
+                                extension=".json", root=bids_root).fpath
+    update_json_sidecar(coordsystem_json, {
+        "HCPNote": "HeadCoilCoordinates and AnatomicalLandmarkCoordinates are empty because HCP's "
+                   "public MEG data include no digitization (head shape, fiducials or head coil "
+                   "positions)",
+    })
+
 
 # ---------------------------------------------------------------------------
 # Empty room MEG
@@ -233,10 +241,14 @@ def convert_subject_noise(noise_root: Path, subject: str, bids_root: Path) -> di
     ``noise_empty_room`` and ``noise_subject``).
 
     Uses the MNE-BIDS empty room convention: ``subject='emptyroom'``,
-    ``task='noise'``, ``session=<recording date>``, ``acq=rnoise|pnoise``.
-    Rnoise and Pnoise are recorded on the same day, so they are told apart by
-    ``acq`` rather than ``run``: they are different kinds of noise recording,
-    not repeats of one.
+    ``task='noise'``, ``session=<recording date>``, ``acq=rnoise|pnoise``,
+    plus ``run=<HHMM>``, the recording's start time (UTC). Rnoise and Pnoise
+    are different kinds of noise recording, so they are told apart by ``acq``.
+    HCP records noise for every subject, so several subjects can have noise
+    recordings on the same date. The run label keeps each subject's recording
+    in its own file; with the date alone, the subject converted last would
+    overwrite the others. MNE-BIDS requires the session to be the date alone,
+    so the time can't go there.
 
     Expects raw 4D/BTi data at::
 
@@ -272,13 +284,15 @@ def convert_subject_noise(noise_root: Path, subject: str, bids_root: Path) -> di
         raw = read_hcp_bti(run_dir)
 
         meas_date = raw.info.get("meas_date")
-        session = meas_date.strftime("%Y%m%d") if meas_date is not None else "1"
+        if meas_date is None:
+            raise RuntimeError(f"No recording date in {run_dir}: can't name the empty-room session")
 
         bids_path = BIDSPath(
             subject="emptyroom",
-            session=session,
+            session=meas_date.strftime("%Y%m%d"),
             task="noise",
             acquisition=noise_type.lower(),
+            run=meas_date.strftime("%H%M"),  # a string, so "0905" keeps its leading zero
             datatype="meg",
             root=bids_root,
         )
